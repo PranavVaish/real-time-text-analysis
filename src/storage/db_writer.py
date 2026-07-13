@@ -1,107 +1,212 @@
 """
 src/storage/db_writer.py
-------------------------
-SQLite storage layer.
-Responsibilities: init schema, insert predictions.
-No Kafka or ML logic in this module.
+─────────────────────────────────────────────────────────────────────────────
+SQLite write layer for sentiment inference results.
+
+Responsibilities:
+  - Accept structured prediction results from the consumer / inferencer
+  - Insert rows into `sentiment_results` with full probability vectors
+  - Handle write failures gracefully (log + raise; consumer decides retry)
+  - Expose a thin dataclass so callers don't build raw dicts
+
+Design notes:
+  - Uses a module-level connection (lazy-initialised) for performance.
+    SQLite in WAL mode handles the single-writer constraint cleanly.
+  - All writes are explicit transactions — no autocommit surprises.
+  - label decode (-1→"negative", etc.) lives here, not in the inferencer,
+    keeping inference logic pure.
 """
 
-import logging
-import os
 import sqlite3
-from datetime import datetime, timezone
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Optional
 
-from dotenv import load_dotenv
+from src import config
+from src.storage.db__init import get_connection, init_db
 
-# ── Environment ───────────────────────────────────────────────────────────────
-load_dotenv()
+logger = config.get_logger(__name__)
 
-DB_PATH   = os.getenv("DB_PATH", "sentiment.db")
-LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO")
+# ── Data contract ─────────────────────────────────────────────────────────────
+@dataclass
+class PredictionRecord:
+    """
+    One inference result to be persisted.
 
-# ── Logging ───────────────────────────────────────────────────────────────────
-logger = logging.getLogger("db_writer")
+    Fields match the `sentiment_results` schema exactly.
+    The consumer constructs this; db_writer persists it.
+    """
+    raw_text:       str
+    sentiment:      int                  # 0=negative | 1=neutral | 2=positive (class index)
+    prob_negative:  float
+    prob_neutral:   float
+    prob_positive:  float
+    latency_ms:     float
+    confidence:     float = field(init=False)
+    model_version:  str  = "roberta-base-v1"
+
+    # Derived — set automatically in __post_init__
+    sentiment_label: str = field(init=False)
+
+    def __post_init__(self) -> None:
+        if self.sentiment not in config.ID2LABEL:
+            raise ValueError(
+                f"Invalid sentiment value: {self.sentiment!r}. "
+                f"Must be one of {list(config.ID2LABEL.keys())}"
+            )
+        # sentiment is the raw class index (0,1,2) — map directly to label string
+        self.sentiment_label = config.ID2LABEL[self.sentiment]
+        self.confidence = max(
+            self.prob_negative,
+            self.prob_neutral,
+            self.prob_positive,
+        )
 
 
-# ── Schema ────────────────────────────────────────────────────────────────────
-_CREATE_TABLE_SQL = """
-CREATE TABLE IF NOT EXISTS predictions (
-    id        TEXT PRIMARY KEY,
-    text      TEXT NOT NULL,
-    sentiment TEXT NOT NULL,
-    timestamp TEXT NOT NULL
-);
+# ── Connection management ─────────────────────────────────────────────────────
+_conn: Optional[sqlite3.Connection] = None
+
+
+def _get_conn() -> sqlite3.Connection:
+    """Return the module-level connection, initialising if needed."""
+    global _conn
+    if _conn is None:
+        db_path = config.SQLITE_DB_PATH
+        # Ensure schema exists before first write
+        if not Path(db_path).exists():
+            logger.info("Database not found — running db_init.")
+            init_db(db_path)
+        _conn = get_connection(db_path)
+        logger.info("SQLite connection established: %s", db_path)
+    return _conn
+
+
+def close() -> None:
+    """Explicitly close the module-level connection (call on consumer shutdown)."""
+    global _conn
+    if _conn is not None:
+        _conn.close()
+        _conn = None
+        logger.info("SQLite connection closed.")
+
+
+# ── Insert logic ──────────────────────────────────────────────────────────────
+_INSERT_SQL = """
+    INSERT INTO sentiment_results
+        (raw_text, sentiment, sentiment_label,
+         prob_negative, prob_neutral, prob_positive,confidence,
+         model_version, latency_ms)
+    VALUES
+        (:raw_text, :sentiment, :sentiment_label,
+         :prob_negative, :prob_neutral, :prob_positive, :confidence,
+         :model_version, :latency_ms)
 """
 
 
-# ── Connection factory ────────────────────────────────────────────────────────
-def _get_connection() -> sqlite3.Connection:
-    """Open and return a SQLite connection with safe settings."""
-    conn = sqlite3.connect(DB_PATH, check_same_thread=False)
-    conn.execute("PRAGMA journal_mode=WAL;")   # safe for concurrent reads
-    conn.execute("PRAGMA foreign_keys=ON;")
-    return conn
-
-
-# ── Public API ────────────────────────────────────────────────────────────────
-def init_db() -> None:
+def write(record: PredictionRecord) -> int:
     """
-    Create the database file and predictions table if they do not exist.
-    Safe to call multiple times (idempotent).
+    Persist a single PredictionRecord to SQLite.
+
+    Args:
+        record: A fully populated PredictionRecord.
+
+    Returns:
+        The row id (lastrowid) of the inserted row.
+
+    Raises:
+        sqlite3.Error: Propagated after logging; consumer handles retry logic.
     """
-    logger.info("Initializing database at %s", DB_PATH)
+    conn = _get_conn()
+
+    row = {
+        "raw_text":       record.raw_text,
+        "sentiment":      record.sentiment,
+        "sentiment_label": record.sentiment_label,
+        "prob_negative":  round(record.prob_negative, 6),
+        "prob_neutral":   round(record.prob_neutral,  6),
+        "prob_positive":  round(record.prob_positive, 6),
+        "confidence":     round(record.confidence, 6),
+        "model_version":  record.model_version,
+        "latency_ms":     round(record.latency_ms, 3),
+    }
+
     try:
-        with _get_connection() as conn:
-            conn.execute(_CREATE_TABLE_SQL)
-            conn.commit()
-        logger.info("Database initialized successfully.")
+        with conn:   # context manager = auto commit/rollback
+            cursor = conn.execute(_INSERT_SQL, row)
+            row_id = cursor.lastrowid
+            if row_id is None:
+                raise sqlite3.Error("Failed to obtain lastrowid for inserted row")
+
+        logger.debug(
+            "Wrote row id=%d | sentiment=%s (%.0fms)",
+            row_id, record.sentiment_label, record.latency_ms
+        )
+        return row_id
+
     except sqlite3.Error as exc:
-        logger.error("Failed to initialize database: %s", exc)
+        logger.error(
+            "SQLite write failed for text=%r | error=%s",
+            record.raw_text[:60], exc,
+        )
         raise
 
 
-def insert_prediction(
-    id: str,
-    text: str,
-    sentiment: str,
-    timestamp: str,
-) -> None:
+def write_batch(records: list[PredictionRecord]) -> list[int]:
     """
-    Insert a single prediction row into the predictions table.
+    Persist multiple PredictionRecords in a single transaction.
 
-    All values are passed as parameters — never interpolated into SQL.
-    Duplicate IDs are silently ignored (INSERT OR IGNORE).
+    More efficient than calling write() in a loop when the consumer
+    is processing a polled batch from Kafka.
 
     Args:
-        id:        Unique feedback ID (UUID string).
-        text:      Original raw feedback text.
-        sentiment: Predicted label — 'Positive', 'Neutral', or 'Negative'.
-        timestamp: ISO-8601 UTC timestamp string.
-    """
-    if not all([id, text, sentiment, timestamp]):
-        logger.error(
-            "insert_prediction called with missing fields | "
-            "id=%s text_len=%s sentiment=%s timestamp=%s",
-            id, len(text) if text else None, sentiment, timestamp,
-        )
-        raise ValueError("All fields (id, text, sentiment, timestamp) are required.")
+        records: List of PredictionRecord instances.
 
-    sql = """
-        INSERT OR IGNORE INTO predictions (id, text, sentiment, timestamp)
-        VALUES (?, ?, ?, ?);
+    Returns:
+        List of inserted row ids (same order as input).
+
+    Raises:
+        sqlite3.Error: Entire batch is rolled back on failure.
+        ValueError:    If records list is empty.
     """
+    if not records:
+        raise ValueError("write_batch called with an empty records list.")
+
+    conn = _get_conn()
+    row_ids: list[int] = []
+
+    rows = [
+        {
+            "raw_text":        r.raw_text,
+            "sentiment":       r.sentiment,
+            "sentiment_label": r.sentiment_label,
+            "prob_negative":   round(r.prob_negative, 6),
+            "prob_neutral":    round(r.prob_neutral,  6),
+            "prob_positive":   round(r.prob_positive, 6),
+            "confidence":      round(r.confidence, 6),
+            "model_version":   r.model_version,
+            "latency_ms":      round(r.latency_ms, 3),
+        }
+        for r in records
+    ]
+
     try:
-        with _get_connection() as conn:
-            cursor = conn.execute(sql, (id, text, sentiment, timestamp))
-            conn.commit()
+        t_start = time.perf_counter()
+        with conn:
+            for row in rows:
+                cursor = conn.execute(_INSERT_SQL, row)
+                lastrowid = cursor.lastrowid
+                if lastrowid is None:
+                    raise sqlite3.Error("Failed to obtain lastrowid for inserted row")
+                row_ids.append(lastrowid)
+        elapsed = (time.perf_counter() - t_start) * 1000
 
-            if cursor.rowcount == 0:
-                logger.warning("Duplicate prediction skipped | id=%s", id)
-            else:
-                logger.info(
-                    "Prediction inserted | id=%s sentiment=%s timestamp=%s",
-                    id, sentiment, timestamp,
-                )
+        logger.info(
+            "Batch write: %d rows inserted in %.1fms",
+            len(row_ids), elapsed,
+        )
+        return row_ids
+
     except sqlite3.Error as exc:
-        logger.error("Failed to insert prediction | id=%s error=%s", id, exc)
+        logger.error("Batch write failed (%d records): %s", len(records), exc)
         raise

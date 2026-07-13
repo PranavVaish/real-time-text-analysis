@@ -1,0 +1,55 @@
+{
+    "distribution_report": {
+        "Train": {
+            "labels": {
+                "2": 0.3746,
+                "1": 0.3254,
+                "0": 0.3
+            },
+            "sources": {
+                "tweet_eval": 0.665,
+                "amazon": 0.2752,
+                "auxiliary_reddit_twitter": 0.0584,
+                "semantic_boost": 0.0014
+            },
+            "text_length": {
+                "mean": 152.4,
+                "median": 110.0
+            }
+        },
+        "Validation": {
+            "labels": {
+                "2": 0.3745,
+                "1": 0.3254,
+                "0": 0.3001
+            },
+            "sources": {
+                "tweet_eval": 0.6649,
+                "amazon": 0.2752,
+                "auxiliary_reddit_twitter": 0.0585,
+                "semantic_boost": 0.0014
+            },
+            "text_length": {
+                "mean": 152.8,
+                "median": 110.0
+            }
+        },
+        "Test": {
+            "labels": {
+                "2": 0.3747,
+                "1": 0.3255,
+                "0": 0.2998
+            },
+            "sources": {
+                "tweet_eval": 0.6651,
+                "amazon": 0.2753,
+                "auxiliary_reddit_twitter": 0.0583,
+                "semantic_boost": 0.0013
+            },
+            "text_length": {
+                "mean": 153.28,
+                "median": 110.0
+            }
+        }
+    }
+}

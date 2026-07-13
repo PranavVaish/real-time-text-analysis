@@ -1,0 +1,43 @@
+# ── Transformer Branch Dependencies ──────────────────────────────────────────
+# Python 3.12+  |  CUDA 12.1 (RTX 3050 4GB)  |  No cloud, no external APIs
+#
+# IMPORTANT: Do NOT install torch via this file directly.
+# Install the CUDA wheel first, then the rest:
+#
+#   Step 1: pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu121
+#   Step 2: pip install -r requirements-transformer.txt
+#
+# Verify after install:
+#   python -c "import torch; print(torch.cuda.is_available(), torch.cuda.get_device_name(0))"
+#
+# VRAM budget (RTX 3050 4GB):  model ~90MB + batch_size=32 ≈ 2.2GB  ✅ safe
+# If OOM: reduce TRAIN_BATCH_SIZE to 16 in .env
+
+# ── Core ML / HuggingFace ─────────────────────────────────────────────────────
+torch>=2.3.0                     # CUDA 12.1 wheel — install manually (see above)
+transformers>=4.41.0             # AutoTokenizer, AutoModelForSequenceClassification,
+                                  # Trainer, TrainingArguments, EarlyStoppingCallback
+datasets>=2.19.0                 # HuggingFace Dataset — Trainer-compatible data format
+accelerate>=0.30.0               # Required Trainer backend; enables mixed-precision stubs
+safetensors>=0.4.0               # Save/load model.safetensors (faster + safer than .bin)
+
+# ── Data / Numerics ───────────────────────────────────────────────────────────
+pandas>=2.2.0                    # CSV loading, DataFrame operations
+numpy>=1.26.0                    # Tensor ↔ array interop
+
+# ── Evaluation ────────────────────────────────────────────────────────────────
+scikit-learn>=1.5.0              # f1_score, classification_report, accuracy_score
+
+# ── Streaming / Messaging ─────────────────────────────────────────────────────
+kafka-python>=2.0.0              # Kafka consumer + producer
+# ── Validation ────────────────────────────────────────────────────────────────
+pydantic>=2.7.0                  # FeedbackMessage schema validation in consumer/producer
+
+# ── Storage ───────────────────────────────────────────────────────────────────
+# sqlite3 is stdlib — no install needed
+
+# ── Configuration ─────────────────────────────────────────────────────────────
+python-dotenv>=1.0.0             # .env loader
+
+# ── Utilities ─────────────────────────────────────────────────────────────────
+joblib>=1.4.0                    # Optional: artifact caching

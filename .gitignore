@@ -6,18 +6,32 @@ __pycache__/
 *.pyo
 *.pyd
 *.so
+*.egg-info/
+*.eggs/
+dist/
+build/
 
 # ==============================
 # Virtual Environment
 # ==============================
 venv/
-.env/
+.venv/
+
+# ==============================
+# Environment Variables
+# ==============================
 .env
 
 # ==============================
-# Ruff (Linting)
+# Agents (Customizations)
+# ==============================
+.agents/
+
+# ==============================
+# Ruff / Linting / Formatting
 # ==============================
 .ruff_cache/
+.mypy_cache/
 
 # ==============================
 # Logs
@@ -26,33 +40,57 @@ logs/
 *.log
 
 # ==============================
-# Database
+# Database Files
 # ==============================
 *.db
 *.sqlite3
 
 # ==============================
-# Model Artifacts (optional)
+# Datasets (too large for Git)
 # ==============================
-models/*.pkl
+data/
+
+# ==============================
+# Model Weights (too large for Git)
+# Keep config.json and tokenizer for reference
+# ==============================
+models/*/model.safetensors
+models/*/pytorch_model.bin
+models/*/*.ckpt
+models/*/checkpoint-*
+*.pkl
+
+# Inactive models (not in use — preserved locally only)
+models/transformer/
+models/student_minilm/
+
+# ==============================
+# Power BI
+# ==============================
+*.pbix
+*.pbit
 
 # ==============================
 # OS Files
 # ==============================
 .DS_Store
 Thumbs.db
+Desktop.ini
 
 # ==============================
 # IDE / Editor
 # ==============================
 .vscode/
 .idea/
+*.code-workspace
 
 # ==============================
-# Temporary Files
+# Temporary / Scratch Files
 # ==============================
 *.tmp
 *.swp
+scratch/
+filestruct.txt
 
 # ==============================
 # Jupyter
@@ -60,8 +98,6 @@ Thumbs.db
 .ipynb_checkpoints/
 
 # ==============================
-# Docker (optional)
+# Docker
 # ==============================
 *.tar
-
-sentiment.db

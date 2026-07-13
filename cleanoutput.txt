@@ -1,0 +1,55 @@
+PS E:\real-time-text-analysis> venv\Scripts\python.exe -m src.clean_dataset
+============================================================
+  Confident Learning — Advanced Dataset Cleaning
+============================================================
+
+[1/5] Loading training data...
+      Loaded 65,760 samples
+      Class distribution:
+        Class 0: 20,123 (30.6%)
+        Class 1: 21,407 (32.6%)
+        Class 2: 24,230 (36.8%)
+
+[2/5] Training TF-IDF + Logistic Regression (5-fold CV)...
+      (This runs on CPU — should take 2–5 minutes)
+[Parallel(n_jobs=1)]: Done   5 out of   5 | elapsed:   26.0s finished
+      Predicted probability matrix shape: (65760, 3)
+
+[3/5] Running Confident Learning to find label issues...
+Parallel processing label issues by noise rate.
+Number of label issues found: 7575
+      Found 7,575 label issues (11.5% of dataset)
+      Issues by class:
+        Class 0 (negative): 2,525 issues
+        Class 1 (neutral): 1,748 issues
+        Class 2 (positive): 3,302 issues
+
+[4/5] Removing noisy samples...
+      Samples remaining: 58,185 (removed 7,575)
+      Clean class distribution:
+        Class 0 (negative): 17,598 (30.2%)
+        Class 1 (neutral): 19,659 (33.8%)
+        Class 2 (positive): 20,928 (36.0%)
+
+[5/5] Re-balancing to max imbalance ratio 1.15x...
+      Current imbalance ratio: 1.19x
+      Class 0: oversampled 2,639 samples → 20,237 total
+      Class 1: oversampled 578 samples → 20,237 total
+      Class 2: 20,928 samples (no change needed)
+
+      Final dataset size: 61,402
+      Final class distribution:
+        Class 0 (negative): 20,237 (33.0%)
+        Class 1 (neutral): 20,237 (33.0%)
+        Class 2 (positive): 20,928 (34.1%)
+      Final imbalance ratio: 1.03x
+
+  Saving to data/final_dataset_v4/train_superclean.parquet...
+
+============================================================
+  Cleaning Complete!
+  Original:  65,760 samples
+  Cleaned:   58,185 samples (removed 7,575 noisy labels)
+  Final:     61,402 samples (after rebalancing)
+  Saved to:  data/final_dataset_v4/train_superclean.parquet
+============================================================

@@ -1,73 +1,103 @@
 """
 src/simulator/stream_data.py
-----------------------------
-Streaming simulator for the raw_text Kafka topic.
-Reads dataset rows and sends them as feedback messages with random delays.
-No ML logic. Message envelope is identical to producer.py.
+─────────────────────────────────────────────────────────────────────────────
+Streaming simulator for the Kafka feedback topic.
+
+Reads rows from TEST_DATASET_PATH and sends them as feedback messages
+with configurable random delays. No ML logic — message envelope is identical
+to producer.py so the consumer cannot distinguish simulated from live traffic.
+
+Changes from original:
+  - Replaced raw os.getenv() with src.config imports (single source of truth)
+  - KAFKA_BROKER → KAFKA_BOOTSTRAP_SERVERS (consistent with project .env key)
+  - DATASET_PATH driven by config.TEST_DATASET_PATH (not hardcoded)
+  - Removed duplicate logging setup — uses config.get_logger()
+  - Added config.validate() at startup
+  - Added full type hints
+  - Delivery callbacks moved inside run() to avoid polluting module namespace
+
+Run:
+    python -m src.simulator.stream_data
 """
 
 import json
-import logging
-import os
 import random
-import sys
 import time
 import uuid
 from datetime import datetime, timezone
 
-import pandas as pd
-from dotenv import load_dotenv
 from kafka import KafkaProducer
 from kafka.errors import KafkaError
+import pandas as pd
 
-# ── Environment ───────────────────────────────────────────────────────────────
-load_dotenv()
+from src import config
 
-KAFKA_BROKER  = os.getenv("KAFKA_BROKER",   "localhost:9092")
-KAFKA_TOPIC   = os.getenv("KAFKA_TOPIC",    "raw_text")
-DATASET_PATH  = "./data/Test_Reddit_Data.csv"
-LOG_LEVEL     = os.getenv("LOG_LEVEL",      "INFO")
+logger = config.get_logger(__name__)
 
-DELAY_MIN = 0.5   # seconds
-DELAY_MAX = 2.0   # seconds
-
-# ── Logging ───────────────────────────────────────────────────────────────────
-logging.basicConfig(
-    level=getattr(logging, LOG_LEVEL.upper(), logging.INFO),
-    format="%(asctime)s | %(levelname)s | %(name)s | %(message)s",
-    handlers=[
-        logging.StreamHandler(sys.stdout),
-        logging.FileHandler("logs/app.log", encoding="utf-8"),
-    ],
-)
-logger = logging.getLogger("stream_data")
+# ── Tunable delays (can be moved to .env if needed) ───────────────────────────
+DELAY_MIN: float = 0.5   # seconds between messages
+DELAY_MAX: float = 2.0
 
 
 # ── Dataset loader ────────────────────────────────────────────────────────────
 def load_dataset(path: str) -> pd.DataFrame:
-    """Load dataset and validate the required 'text' column exists."""
-    logger.info("Loading dataset from %s", path)
+    """
+    Load the simulation dataset and validate the required 'text' column.
+
+    Args:
+        path: Path to the CSV file.
+
+    Returns:
+        DataFrame with null/empty rows removed.
+
+    Raises:
+        FileNotFoundError: If the CSV does not exist.
+        ValueError:        If the 'text' column is missing.
+    """
+    logger.info("Loading simulation dataset from %s", path)
     try:
-        df = pd.read_csv(path)
+        if path.endswith(".parquet"):
+            df = pd.read_parquet(path)
+        else:
+            df = pd.read_csv(path)
     except FileNotFoundError:
-        logger.critical("Dataset not found at %s", path)
+        logger.critical("Simulation dataset not found at %s", path)
         raise
     except Exception as exc:
         logger.critical("Failed to read dataset: %s", exc)
         raise
 
     if "text" not in df.columns:
-        raise ValueError(f"Dataset must contain a 'text' column. Found: {list(df.columns)}")
+        raise ValueError(
+            f"Dataset must contain a 'text' column. Found: {list(df.columns)}"
+        )
 
+    before = len(df)
     df = df.dropna(subset=["text"])
     df = df[df["text"].astype(str).str.strip() != ""]
-    logger.info("Dataset loaded: %d valid rows.", len(df))
+    after = len(df)
+
+    if before != after:
+        logger.warning("Dropped %d null/empty rows.", before - after)
+
+    logger.info("Simulation dataset loaded: %d valid rows.", after)
     return df
 
 
 # ── Message builder ───────────────────────────────────────────────────────────
 def build_message(text: str) -> dict:
-    """Construct a feedback message envelope identical to producer.py."""
+    """
+    Construct a feedback message envelope.
+
+    Schema is identical to producer.py so the consumer treats
+    simulated and live messages uniformly.
+
+    Args:
+        text: Raw feedback text from the dataset row.
+
+    Returns:
+        Dict ready for JSON serialisation and Kafka dispatch.
+    """
     return {
         "feedback_id": str(uuid.uuid4()),
         "text":        text.strip(),
@@ -76,31 +106,27 @@ def build_message(text: str) -> dict:
     }
 
 
-# ── Delivery callbacks ────────────────────────────────────────────────────────
-def on_send_success(record_metadata) -> None:
-    logger.info(
-        "Message delivered | topic=%s partition=%s offset=%s",
-        record_metadata.topic,
-        record_metadata.partition,
-        record_metadata.offset,
-    )
-
-
-def on_send_error(exc: Exception) -> None:
-    logger.error("Message delivery failed: %s", exc)
-
-
 # ── Producer factory ──────────────────────────────────────────────────────────
 def build_producer() -> KafkaProducer:
-    """Create and return a configured KafkaProducer."""
-    logger.info("Connecting to Kafka broker at %s", KAFKA_BROKER)
+    """
+    Create and return a configured KafkaProducer.
+
+    Uses config.KAFKA_BOOTSTRAP_SERVERS — set via KAFKA_BOOTSTRAP_SERVERS in .env.
+
+    Returns:
+        Connected KafkaProducer instance.
+
+    Raises:
+        KafkaError: If the broker is unreachable.
+    """
+    logger.info("Connecting to Kafka broker at %s", config.KAFKA_BOOTSTRAP_SERVERS)
     try:
         producer = KafkaProducer(
-            bootstrap_servers=KAFKA_BROKER,
+            bootstrap_servers=config.KAFKA_BOOTSTRAP_SERVERS,
             value_serializer=lambda v: json.dumps(v).encode("utf-8"),
             acks="all",
             retries=3,
-            max_block_ms=10000,
+            max_block_ms=10_000,
         )
         logger.info("Kafka producer connected successfully.")
         return producer
@@ -111,40 +137,63 @@ def build_producer() -> KafkaProducer:
 
 # ── Main loop ─────────────────────────────────────────────────────────────────
 def run() -> None:
-    """Stream dataset rows to Kafka with random delays between messages."""
-    df       = load_dataset(DATASET_PATH)
+    """
+    Stream dataset rows to Kafka with random inter-message delays.
+
+    Sends to config.KAFKA_TOPIC (KAFKA_TOPIC in .env).
+    Each message is flushed synchronously so the simulation produces
+    predictable, ordered output. For throughput testing, move
+    producer.flush() outside the loop.
+
+    Stops cleanly on Ctrl+C.
+    """
+    config.validate()
+
+    df       = load_dataset(config.TEST_DATASET_PATH)
     producer = build_producer()
 
+    # ── Delivery callbacks (defined inside run to keep namespace clean) ────────
+    def on_send_success(record_metadata) -> None:
+        logger.info(
+            "Delivered | topic=%s | partition=%s | offset=%s",
+            record_metadata.topic,
+            record_metadata.partition,
+            record_metadata.offset,
+        )
+
+    def on_send_error(exc: Exception) -> None:
+        logger.error("Delivery failed: %s", exc)
+
+    # ── Stream loop ───────────────────────────────────────────────────────────
     total = len(df)
-    logger.info("Starting simulation: %d messages to stream.", total)
-    print(f"\nStreaming {total} messages to topic '{KAFKA_TOPIC}' ...")
+    logger.info("Starting simulation: %d messages → topic '%s'", total, config.KAFKA_TOPIC)
+    print(f"\nStreaming {total} messages to topic '{config.KAFKA_TOPIC}' ...")
     print("Press Ctrl+C to stop.\n")
 
     try:
-        # Use enumerate to get a consistent 0-based sequence counter
-        for i, (index, row) in enumerate(df.iterrows(), start=1):
+        for i, (_, row) in enumerate(df.iterrows(), start=1):
             text    = str(row["text"]).strip()
             message = build_message(text)
 
-            producer.send(
-                KAFKA_TOPIC,
-                value=message,
-            ).add_callback(on_send_success).add_errback(on_send_error)
-
-            # Note: producer.flush() here makes the simulation synchronous. 
-            # If you want high throughput, move flush() outside the loop.
+            (
+                producer
+                .send(config.KAFKA_TOPIC, value=message)
+                .add_callback(on_send_success)
+                .add_errback(on_send_error)
+            )
+            # Synchronous flush — guarantees ordering for simulation purposes.
+            # Remove to maximise throughput in load-testing scenarios.
             producer.flush()
 
             logger.info(
-                "Sent message %d/%d | id=%s | text_preview='%s'",
-                i,
-                total,
+                "Sent %d/%d | id=%s | preview='%s'",
+                i, total,
                 message["feedback_id"],
                 text[:60],
             )
             print(
-                f"[{i}/{total}] Sent | id={message['feedback_id']}\n"
-                f"  text: {text[:80]}\n"
+                f"[{i:>{len(str(total))}}/{total}] "
+                f"id={message['feedback_id']} | {text[:80]}"
             )
 
             delay = random.uniform(DELAY_MIN, DELAY_MAX)
@@ -154,13 +203,15 @@ def run() -> None:
     except KeyboardInterrupt:
         logger.info("Simulation stopped by user (KeyboardInterrupt).")
         print("\nSimulation stopped.")
+
     except KafkaError as exc:
         logger.error("Fatal Kafka error during simulation: %s", exc)
         raise
+
     finally:
         producer.flush()
         producer.close()
-        logger.info("Kafka producer closed. Simulation ended.")
+        logger.info("Kafka producer closed. Simulation complete.")
         print("Producer closed.")
 
 

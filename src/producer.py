@@ -1,59 +1,48 @@
 """
 src/producer.py
----------------
-Kafka producer for the raw_text topic.
-Responsibilities: read terminal input → build message → validate → serialize → send.
-No ML or DB logic in this module.
+─────────────────────────────────────────────────────────────────────────────
+Kafka producer for the customer_feedback topic.
+
+Responsibilities:
+  - Read terminal input from the user
+  - Build + validate a FeedbackMessage (Pydantic)
+  - Serialize to JSON and send to Kafka synchronously
+  - No ML, no DB logic in this module
+
+Run:
+    python -m src.producer
 """
 
 import json
-import logging
-import os
-import sys
 import uuid
 from datetime import datetime, timezone
 
-from dotenv import load_dotenv
 from kafka import KafkaProducer
 from kafka.errors import KafkaError
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import ValidationError
 
-# ── Environment ───────────────────────────────────────────────────────────────
-load_dotenv()
+from src import config
+from src.schemas import FeedbackMessage
 
-KAFKA_BROKER = os.getenv("KAFKA_BROKER", "localhost:9092")
-KAFKA_TOPIC  = os.getenv("KAFKA_TOPIC", "raw_text")
-SOURCE_ID    = os.getenv("PRODUCER_SOURCE", "terminal")
-
-# ── Logging ───────────────────────────────────────────────────────────────────
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s | %(levelname)s | %(name)s | %(message)s",
-    handlers=[
-        logging.StreamHandler(sys.stdout),
-        logging.FileHandler("logs/app.log", encoding="utf-8"),
-    ],
-)
-logger = logging.getLogger("producer")
-
-
-# ── Pydantic schema ───────────────────────────────────────────────────────────
-class FeedbackMessage(BaseModel):
-    feedback_id: str = Field(..., min_length=1, max_length=100)
-    text: str        = Field(..., min_length=1, max_length=5000)
-    source: str      = Field(..., min_length=1, max_length=100)
-    timestamp: str   = Field(..., min_length=1)
+logger = config.get_logger(__name__)
 
 
 # ── Message builder ───────────────────────────────────────────────────────────
 def build_message(text: str) -> FeedbackMessage | None:
-    """Construct and validate a FeedbackMessage from raw text input."""
-    text = text.strip()
+    """
+    Construct and validate a FeedbackMessage from raw terminal input.
+
+    Args:
+        text: Raw string typed by the user.
+
+    Returns:
+        Validated FeedbackMessage, or None if validation fails.
+    """
     try:
         return FeedbackMessage(
             feedback_id=str(uuid.uuid4()),
-            text=text,
-            source=SOURCE_ID,
+            text=text.strip(),
+            source=config.PRODUCER_SOURCE,
             timestamp=datetime.now(timezone.utc).isoformat(),
         )
     except ValidationError as exc:
@@ -61,31 +50,27 @@ def build_message(text: str) -> FeedbackMessage | None:
         return None
 
 
-# ── Delivery callbacks ────────────────────────────────────────────────────────
-def on_send_success(record_metadata) -> None:
-    logger.info(
-        "Message delivered | topic=%s partition=%s offset=%s",
-        record_metadata.topic,
-        record_metadata.partition,
-        record_metadata.offset,
-    )
-
-
-def on_send_error(exc: Exception) -> None:
-    logger.error("Message delivery failed: %s", exc)
-
-
 # ── Producer factory ──────────────────────────────────────────────────────────
 def build_producer() -> KafkaProducer:
-    """Create and return a configured KafkaProducer."""
-    logger.info("Connecting to Kafka broker at %s", KAFKA_BROKER)
+    """
+    Create and return a configured KafkaProducer.
+
+    Uses config.KAFKA_BOOTSTRAP_SERVERS (set via KAFKA_BOOTSTRAP_SERVERS in .env).
+
+    Returns:
+        Connected KafkaProducer instance.
+
+    Raises:
+        KafkaError: If the broker is unreachable within max_block_ms.
+    """
+    logger.info("Connecting to Kafka broker at %s", config.KAFKA_BOOTSTRAP_SERVERS)
     try:
         producer = KafkaProducer(
-            bootstrap_servers=KAFKA_BROKER,
+            bootstrap_servers=config.KAFKA_BOOTSTRAP_SERVERS,
             value_serializer=lambda v: json.dumps(v).encode("utf-8"),
-            acks="all",               # wait for full broker acknowledgement
-            retries=3,                # retry transient failures
-            max_block_ms=10000,       # timeout if broker unreachable after 10s
+            acks="all",          # wait for full broker acknowledgement
+            retries=3,           # retry on transient failures
+            max_block_ms=10_000, # raise after 10s if broker unreachable
         )
         logger.info("Kafka producer connected successfully.")
         return producer
@@ -94,23 +79,33 @@ def build_producer() -> KafkaProducer:
         raise
 
 
+# ── Send ──────────────────────────────────────────────────────────────────────
 def send_message(producer: KafkaProducer, message: FeedbackMessage) -> None:
+    """
+    Send a validated FeedbackMessage to Kafka synchronously.
+
+    Uses future.get(timeout=10) to block until broker acknowledgement,
+    ensuring the message is confirmed delivered before returning.
+
+    Args:
+        producer: Active KafkaProducer instance.
+        message:  Validated FeedbackMessage to send.
+
+    Raises:
+        KafkaError: On delivery failure after retries.
+    """
     try:
         future = producer.send(
-            KAFKA_TOPIC,
+            config.KAFKA_TOPIC,
             value=message.model_dump(),
         )
-
-        # 🔥 CRITICAL FIX
-        result = future.get(timeout=10)
-
+        result = future.get(timeout=10)   # synchronous — blocks until ACK
         logger.info(
-            "Message delivered | topic=%s partition=%s offset=%s",
+            "Delivered | topic=%s | partition=%s | offset=%s",
             result.topic,
             result.partition,
             result.offset,
         )
-
     except KafkaError as exc:
         logger.error("Kafka send error: %s", exc)
         raise
@@ -118,12 +113,24 @@ def send_message(producer: KafkaProducer, message: FeedbackMessage) -> None:
 
 # ── Main loop ─────────────────────────────────────────────────────────────────
 def run() -> None:
-    """Main producer loop: prompt terminal → build → validate → send."""
+    """
+    Main producer loop: prompt terminal → build → validate → send.
+
+    Reads one line of input per iteration. Stops on Ctrl+C or EOF
+    (e.g. piped input from a file).
+    """
+    config.validate()
     producer = build_producer()
 
-    logger.info("Producer ready. Type feedback and press Enter. Ctrl+C to exit.")
+    logger.info(
+        "Producer ready. Topic='%s' | Source='%s'",
+        config.KAFKA_TOPIC,
+        config.PRODUCER_SOURCE,
+    )
     print("\nReal-Time Feedback Producer")
-    print("Type your feedback and press Enter. Press Ctrl+C to quit.\n")
+    print(f"Topic  : {config.KAFKA_TOPIC}")
+    print(f"Source : {config.PRODUCER_SOURCE}")
+    print("Type your feedback and press Enter. Ctrl+C to quit.\n")
 
     try:
         while True:
@@ -135,24 +142,29 @@ def run() -> None:
                 break
 
             if not raw_input:
-                print("  [!] Empty input. Please enter some text.\n")
+                print("  [!] Empty input — please enter some text.\n")
                 continue
 
             message = build_message(raw_input)
             if message is None:
-                print("  [!] Invalid message. Check logs for details.\n")
+                print("  [!] Invalid message — check logs for details.\n")
                 continue
 
             send_message(producer, message)
-            logger.info("Message queued | id=%s", message.feedback_id)
-            print(f"  [✓] Sent | id={message.feedback_id} | timestamp={message.timestamp}\n")
+            logger.info("Sent | id=%s", message.feedback_id)
+            print(
+                f"  [✓] Sent | id={message.feedback_id} | "
+                f"timestamp={message.timestamp}\n"
+            )
 
     except KeyboardInterrupt:
         logger.info("Producer stopped by user (KeyboardInterrupt).")
-        print("\nShutting down producer...")
+        print("\nShutting down producer ...")
+
     except KafkaError as exc:
         logger.error("Fatal Kafka error: %s", exc)
         raise
+
     finally:
         producer.flush()
         producer.close()
