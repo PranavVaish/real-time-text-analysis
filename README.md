@@ -108,7 +108,6 @@ The model was trained on a multi-source dataset that was rigorously cleaned usin
 | After Cleanlab Cleaning | 58,185 | Removed **7,575 noisy labels** (11.5% of dataset) |
 | After Rebalancing | 61,402 | Final imbalance ratio: **1.03x** (near-perfect balance) |
 
-<details>
 <summary>🧹 How Confident Learning (Cleanlab) Works — Code Walkthrough</summary>
 
 #### The Problem
@@ -163,7 +162,6 @@ Class 2 (positive): 20,928 (unchanged — largest class)
 #### Impact
 This cleaning pipeline directly contributed to the model jumping from **79.36%** (trained on noisy data) to **80.15%** accuracy (trained on cleaned data), with the biggest improvement in the **Neutral** class where label noise was most ambiguous.
 
-</details>
 
 ### Model Comparison
 
