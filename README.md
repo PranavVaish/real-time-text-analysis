@@ -16,66 +16,66 @@ It follows **Kappa Architecture** — a unified streaming pipeline with no batch
 
 ```
 ┌─────────────────────────────────────────────────────────────────────────────────┐
-│                              DATA INGESTION LAYER                              │
+│                              DATA INGESTION LAYER                               │
 │                                                                                 │
 │   ┌───────────────────┐          ┌───────────────────────────┐                  │
-│   │   producer.py      │          │   stream_data.py           │                  │
-│   │   (Manual Input)   │          │   (Automated Simulator)    │                  │
-│   │                    │          │                            │                  │
-│   │ • Terminal UI      │          │ • Reads test.parquet       │                  │
-│   │ • User types text  │          │ • Streams 8,999 messages   │                  │
-│   │ • JSON + UUID      │          │ • Configurable delay       │                  │
+│   │   producer.py     │          │   stream_data.py          │                  │
+│   │   (Manual Input)  │          │   (Automated Simulator)   │                  │
+│   │                   │          │                           │                  │
+│   │ • Terminal UI     │          │ • Reads test.parquet      │                  │
+│   │ • User types text │          │ • Streams 8,999 messages  │                  │
+│   │ • JSON + UUID     │          │ • Configurable delay      │                  │
 │   └────────┬──────────┘          └─────────────┬─────────────┘                  │
-│            │                                    │                                │
-│            └──────────────┬─────────────────────┘                                │
-│                           ▼                                                      │
-│              ┌────────────────────────┐                                           │
-│              │     Apache Kafka       │                                           │
-│              │  (Docker Container)    │                                           │
-│              │                        │                                           │
-│              │ • Broker: localhost:9092│                                           │
-│              │ • Topic: customer_      │                                           │
-│              │   feedback             │                                           │
-│              │ • Zookeeper: :2181     │                                           │
-│              └───────────┬────────────┘                                           │
-└──────────────────────────┼───────────────────────────────────────────────────────┘
+│            │                                   │                                │
+│            └──────────────┬────────────────────┘                                │
+│                           ▼                                                     │
+│              ┌─────────────────────────┐                                        │
+│              │     Apache Kafka        │                                        │
+│              │  (Docker Container)     │                                        │
+│              │                         │                                        │
+│              │ • Broker: localhost:9092│                                        │
+│              │ • Topic: customer_      │                                        │
+│              │   feedback              │                                        │
+│              │ • Zookeeper: :2181      │                                        │
+│              └───────────┬─────────────┘                                        │
+└──────────────────────────┼──────────────────────────────────────────────────────┘
                            │
                            ▼
-┌──────────────────────────────────────────────────────────────────────────────────┐
-│                           PROCESSING LAYER (GPU)                                │
-│                                                                                  │
+┌───────────────────────────────────────────────────────────────────────────────────┐
+│                           PROCESSING LAYER (GPU)                                  │
+│                                                                                   │
 │   ┌────────────────────────────────────────────────────────────────────────┐      │
-│   │                      consumer.py                                      │      │
-│   │                                                                       │      │
-│   │   1. Kafka Consume  ─── Poll messages from topic                      │      │
-│   │   2. Schema Validate ── Pydantic (FeedbackMessage)                    │      │
-│   │   3. AI Inference   ─── roberta-base on CUDA (RTX 3050)              │      │
-│   │        │                                                              │      │
-│   │        ├── sentiment      (negative / neutral / positive)             │      │
-│   │        ├── confidence     (0.0 – 1.0)                                 │      │
-│   │        ├── prob_negative  (softmax probability)                       │      │
-│   │        ├── prob_neutral   (softmax probability)                       │      │
-│   │        ├── prob_positive  (softmax probability)                       │      │
-│   │        └── latency_ms    (inference time)                             │      │
-│   │                                                                       │      │
-│   │   4. SQLite Write   ─── PredictionRecord → sentiment_results table    │      │
+│   │                      consumer.py                                       │      │
+│   │                                                                        │      │
+│   │   1. Kafka Consume  ─── Poll messages from topic                       │      │
+│   │   2. Schema Validate ── Pydantic (FeedbackMessage)                     │      │
+│   │   3. AI Inference   ─── roberta-base on CUDA (RTX 3050)                │      │
+│   │        │                                                               │      │
+│   │        ├── sentiment      (negative / neutral / positive)              │      │
+│   │        ├── confidence     (0.0 – 1.0)                                  │      │
+│   │        ├── prob_negative  (softmax probability)                        │      │
+│   │        ├── prob_neutral   (softmax probability)                        │      │
+│   │        ├── prob_positive  (softmax probability)                        │      │
+│   │        └── latency_ms    (inference time)                              │      │
+│   │                                                                        │      │
+│   │   4. SQLite Write   ─── PredictionRecord → sentiment_results table     │      │
 │   └────────────────────────────────────────────────────────────────────────┘      │
-│                                                                                  │
-└──────────────────────────────────┬───────────────────────────────────────────────┘
+│                                                                                   │
+└──────────────────────────────────┬────────────────────────────────────────────────┘
                                    │
                                    ▼
 ┌──────────────────────────────────────────────────────────────────────────────────┐
 │                             STORAGE LAYER                                        │
 │                                                                                  │
-│   ┌────────────────────────────────────────────────────────────────────────┐      │
-│   │              SQLite Database (data/feedback.db)                        │      │
-│   │              Table: sentiment_results                                  │      │
-│   │                                                                       │      │
-│   │  Columns: id | raw_text | sentiment | sentiment_label |               │      │
-│   │           confidence | prob_negative | prob_neutral |                  │      │
-│   │           prob_positive | latency_ms | model_version |                 │      │
-│   │           created_at                                                   │      │
-│   └────────────────────────────────┬───────────────────────────────────────┘      │
+│   ┌────────────────────────────────────────────────────────────────────────┐     │
+│   │              SQLite Database (data/feedback.db)                        │     │
+│   │              Table: sentiment_results                                  │     │
+│   │                                                                        │     │
+│   │  Columns: id | raw_text | sentiment | sentiment_label |                │     │
+│   │           confidence | prob_negative | prob_neutral |                  │     │
+│   │           prob_positive | latency_ms | model_version |                 │     │
+│   │           created_at                                                   │     │
+│   └────────────────────────────────┬───────────────────────────────────────┘     │
 │                                    │                                             │
 └────────────────────────────────────┼─────────────────────────────────────────────┘
                                      │
